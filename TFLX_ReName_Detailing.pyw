@@ -26,7 +26,7 @@ from datetime import datetime
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
 
-VERSION = "v1"
+VERSION = "v2"
 
 DEFAULT_WATCH_FOLDERS = [r"C:\DetailExports"]
 DEFAULT_DUMP_FOLDER   = r"C:\DetailDump"
@@ -52,7 +52,8 @@ def load_config() -> dict:
             return data
         except Exception:
             pass
-    return {"watch_folders": DEFAULT_WATCH_FOLDERS, "dump_folder": DEFAULT_DUMP_FOLDER}
+    return {"watch_folders": DEFAULT_WATCH_FOLDERS, "dump_folder": DEFAULT_DUMP_FOLDER,
+            "prompt_repeats": True}
 
 
 def save_config(cfg: dict):
@@ -116,8 +117,9 @@ class LauncherWindow:
         self.root.attributes("-topmost", True)
 
         cfg = load_config()
-        self._folders     = list(cfg.get("watch_folders", DEFAULT_WATCH_FOLDERS))
-        self._dump_folder = tk.StringVar(value=cfg.get("dump_folder", DEFAULT_DUMP_FOLDER))
+        self._folders        = list(cfg.get("watch_folders", DEFAULT_WATCH_FOLDERS))
+        self._dump_folder    = tk.StringVar(value=cfg.get("dump_folder", DEFAULT_DUMP_FOLDER))
+        self._prompt_repeats = tk.BooleanVar(value=cfg.get("prompt_repeats", True))
 
         self._build_ui()
         self._refresh_list()
@@ -207,6 +209,17 @@ class LauncherWindow:
 
         ttk.Separator(body, orient="horizontal").pack(fill="x", pady=12)
 
+        # -- Repeat files --
+        tk.Checkbutton(body, text="Ask again when the same filename appears",
+                       variable=self._prompt_repeats,
+                       font=("Segoe UI", 9)).pack(anchor="w")
+        tk.Label(body,
+                 text="On: re-exporting a file with the same name prompts again. "
+                      "Off: each filename is only prompted once per session.",
+                 font=("Segoe UI", 8), fg="#666", anchor="w").pack(anchor="w", pady=(0, 4))
+
+        ttk.Separator(body, orient="horizontal").pack(fill="x", pady=12)
+
         bottom_row = tk.Frame(body)
         bottom_row.pack(fill="x")
         tk.Button(bottom_row, text="About",
@@ -287,9 +300,11 @@ class LauncherWindow:
         if not dump:
             messagebox.showwarning("No Dump Folder", "Please set a dump folder.", parent=self.root)
             return
-        save_config({"watch_folders": self._folders, "dump_folder": dump})
+        prompt_repeats = self._prompt_repeats.get()
+        save_config({"watch_folders": self._folders, "dump_folder": dump,
+                     "prompt_repeats": prompt_repeats})
         self.root.withdraw()
-        WatcherApp(self.root, self._folders, dump).run()
+        WatcherApp(self.root, self._folders, dump, prompt_repeats).run()
 
     def _show_about(self):
         about = tk.Toplevel(self.root)
@@ -803,15 +818,18 @@ class DetectedPrompt(tk.Toplevel):
 # -- Main watcher app ---------------------------------------------------------
 
 class WatcherApp:
-    def __init__(self, root: tk.Tk, watch_folders: list, dump_folder: str):
-        self.root          = root
-        self.watch_folders = watch_folders
-        self.dump_folder   = dump_folder
-        self._popup_open   = False
-        self._shown        = set()   # filenames already shown this session
-        self._pending      = []      # paths that arrived while popup was open
-        self._observers    = []
-        self._prefill      = {}      # remembered Building/Level/Area/Service
+    def __init__(self, root: tk.Tk, watch_folders: list, dump_folder: str,
+                 prompt_repeats: bool = True):
+        self.root            = root
+        self.watch_folders   = watch_folders
+        self.dump_folder     = dump_folder
+        self.prompt_repeats  = prompt_repeats  # re-prompt when same filename reappears
+        self._popup_open     = False
+        self._shown          = set()   # filenames already shown (in-flight dedup;
+                                       # cleared per-file after handling if prompt_repeats)
+        self._pending        = []      # paths that arrived while popup was open
+        self._observers      = []
+        self._prefill        = {}      # remembered Building/Level/Area/Service
         self._start_observers()
         self.root.protocol("WM_DELETE_WINDOW", self._on_quit)
 
@@ -859,14 +877,17 @@ class WatcherApp:
         print(f"[Popup]    opening for {path.name}")
         self.root.after(1, lambda: RenamePopup(self.root, path, self.dump_folder,
                     self._prefill,
-                    on_done=lambda renamed: self._on_popup_done()))
+                    on_done=lambda renamed: self._on_popup_done(path)))
 
     def _decline_rename(self, path):
         print(f"[Skip]     {path.name} -- user declined")
-        self._on_popup_done()
+        self._on_popup_done(path)
 
-    def _on_popup_done(self):
+    def _on_popup_done(self, path):
         self._popup_open = False
+        if self.prompt_repeats:
+            # Forget this filename so a re-export with the same name prompts again
+            self._shown.discard(path.name.lower())
         print(f"[Done]     popup closed")
         while self._pending:
             nxt = self._pending.pop(0)
