@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+tflx_watcher_config.json
+rename_detailing_config.json
